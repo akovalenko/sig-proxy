@@ -22,6 +22,7 @@ type Config struct {
 	Socks5Proxy  string
 	CertTTL      time.Duration
 	InnerTimeout time.Duration
+	RedirectURL  string
 }
 
 type CertCache struct {
@@ -88,6 +89,19 @@ func captureSNI(r io.Reader) (sni string, captured []byte, err error) {
 	return sni, buf.Bytes(), nil
 }
 
+func sendHTTPRedirect(w io.Writer, location string) {
+	body := "<html><head><title>Moved</title></head><body>Redirecting to <a href=\"" +
+		location + "\">" + location + "</a></body></html>"
+	fmt.Fprintf(w,
+		"HTTP/1.1 301 Moved Permanently\r\n"+
+			"Location: %s\r\n"+
+			"Content-Type: text/html; charset=utf-8\r\n"+
+			"Content-Length: %d\r\n"+
+			"Connection: close\r\n"+
+			"\r\n%s",
+		location, len(body), body)
+}
+
 // isValidSignalDomain returns true for *.signal.org subdomains.
 func isValidSignalDomain(host string) bool {
 	h := strings.ToLower(strings.TrimSuffix(host, "."))
@@ -109,7 +123,22 @@ func handleConn(conn net.Conn, cfg *Config, cache *CertCache) {
 	defer tlsOuter.Close()
 
 	conn.SetReadDeadline(time.Now().Add(cfg.InnerTimeout))
-	sni, captured, _ := captureSNI(tlsOuter)
+
+	var first [1]byte
+	if _, err := io.ReadFull(tlsOuter, first[:]); err != nil {
+		return
+	}
+
+	if first[0] != 0x16 {
+		conn.SetReadDeadline(time.Time{})
+		if cfg.RedirectURL != "" {
+			sendHTTPRedirect(tlsOuter, cfg.RedirectURL)
+		}
+		return
+	}
+
+	inner := io.MultiReader(bytes.NewReader(first[:]), tlsOuter)
+	sni, captured, _ := captureSNI(inner)
 	conn.SetReadDeadline(time.Time{})
 
 	if !isValidSignalDomain(sni) {
@@ -152,6 +181,7 @@ func main() {
 	flag.StringVar(&cfg.Socks5Proxy, "socks5", "", "SOCKS5 proxy address (empty = direct)")
 	flag.DurationVar(&cfg.CertTTL, "cert-ttl", 10*time.Second, "certificate cache TTL")
 	flag.DurationVar(&cfg.InnerTimeout, "inner-timeout", 5*time.Second, "inner TLS ClientHello read timeout")
+	flag.StringVar(&cfg.RedirectURL, "location", "", "redirect URL for plain HTTP requests (optional)")
 	flag.Parse()
 
 	if cfg.CertFile == "" || cfg.KeyFile == "" {
