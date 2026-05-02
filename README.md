@@ -30,3 +30,6 @@ Features:
   * Socks5 support (-socks5 ip.addr.e.ss:port), remote name resolution
   * Decoy answer (redirect) to plain http within the upper TLS, with
     `-location` option
+  * No need to restart or reload on certificate/key file update, after
+    10sec maximum the new files are used
+	
